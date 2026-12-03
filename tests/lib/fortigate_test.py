@@ -971,6 +971,331 @@ Line 2 with multiline"
     self.assertIn('    edit 2\n        set name term-1', output)
     self.assertIn('    edit 3\n        set name term-2', output)
 
+  def testHashPolicyIdsGives31BitHashFromPolicyName(self):
+    """Tests that hash-policy-ids derives a 31-bit numeric ID from term name."""
+    terms = textwrap.dedent("""\
+        term allow-dns {
+          protocol:: udp
+          action:: accept
+        }
+        term deny-the-rest {
+          action:: deny
+        }
+        """)
+    output = self._render_target('fortigate hash-policy-ids', terms)
+    self.assertIn('    edit 161867556\n        set name allow-dns\n', output)
+    self.assertIn(
+        '    edit 1742283904\n        set name deny-the-rest\n', output
+    )
+
+  def testHashPolicyIdsKeepsIdWhenEarlierTermIsRemoved(self):
+    """Tests that a policy keeps its hashed ID when an earlier term goes."""
+    allow_dns = textwrap.dedent("""\
+        term allow-dns {
+          protocol:: udp
+          action:: accept
+        }
+        """)
+    deny_the_rest = textwrap.dedent("""\
+        term deny-the-rest {
+          action:: deny
+        }
+        """)
+    target = 'fortigate hash-policy-ids'
+    expected = '    edit 1742283904\n        set name deny-the-rest\n'
+    self.assertIn(
+        expected, self._render_target(target, allow_dns + deny_the_rest)
+    )
+    self.assertIn(expected, self._render_target(target, deny_the_rest))
+
+  def testHashPolicyIdsWithUniqueTermPrefixesHashesPrefixedName(self):
+    """Tests that hash-policy-ids hashes the rendered policy name."""
+    policy_text = textwrap.dedent("""\
+        header {
+          target:: fortigate from-zone TRUST to-zone UNTRUST unique-term-prefixes hash-policy-ids
+        }
+        term allow-dns {
+          protocol:: udp
+          action:: accept
+        }
+        header {
+          target:: fortigate from-zone UNTRUST to-zone TRUST unique-term-prefixes hash-policy-ids
+        }
+        term allow-dns {
+          protocol:: udp
+          action:: accept
+        }
+        """)
+    output = str(
+        fortigate.Fortigate(
+            policy.ParsePolicy(policy_text, self.naming), EXP_INFO
+        )
+    )
+    self.assertIn(
+        '    edit 178398304\n        set name db0fa77c1bf4b093-allow-dns\n',
+        output,
+    )
+    self.assertIn(
+        '    edit 1915408177\n        set name a695aeb2665eb59a-allow-dns\n',
+        output,
+    )
+
+  def testPolicyIdPrefixSetsTop11BitsOfHashedIds(self):
+    """Tests that policy-id-prefix masks the top 11 bits of hashed IDs."""
+    terms = textwrap.dedent("""\
+        term allow-dns {
+          protocol:: udp
+          action:: accept
+        }
+        term deny-the-rest {
+          action:: deny
+        }
+        """)
+    output = self._render_target(
+        'fortigate hash-policy-ids policy-id-prefix 125', terms
+    )
+    # 125 << 20 = 131072000 (0x07d00000); low 20 bits match hash-policy-ids.
+    self.assertIn('    edit 131458852\n        set name allow-dns\n', output)
+    self.assertIn(
+        '    edit 131671168\n        set name deny-the-rest\n', output
+    )
+
+  def testPolicyIdPrefixSetsTop11BitsOfIncrementalIds(self):
+    """Tests that policy-id-prefix works with incremental IDs from host 1."""
+    terms = textwrap.dedent("""\
+        term allow-dns {
+          protocol:: udp
+          action:: accept
+        }
+        term deny-the-rest {
+          action:: deny
+        }
+        """)
+    output = self._render_target('fortigate policy-id-prefix 125', terms)
+    self.assertIn('    edit 131072001\n        set name allow-dns\n', output)
+    self.assertIn(
+        '    edit 131072002\n        set name deny-the-rest\n', output
+    )
+
+  def testPolicyIdPrefixWithFromIdCountsFromGivenHostId(self):
+    """Tests that policy-id-prefix combines with from-id as the host start."""
+    terms = textwrap.dedent("""\
+        term allow-dns {
+          protocol:: udp
+          action:: accept
+        }
+        term deny-the-rest {
+          action:: deny
+        }
+        """)
+    output = self._render_target(
+        'fortigate policy-id-prefix 125 from-id 10', terms
+    )
+    self.assertIn('    edit 131072010\n        set name allow-dns\n', output)
+    self.assertIn(
+        '    edit 131072011\n        set name deny-the-rest\n', output
+    )
+
+  def testPolicyIdPrefixIncrementalOverflowRaises(self):
+    """Tests that exceeding the 20-bit host range raises an error."""
+    terms = textwrap.dedent("""\
+        term allow-dns {
+          protocol:: udp
+          action:: accept
+        }
+        term deny-the-rest {
+          action:: deny
+        }
+        """)
+    with self.assertRaisesRegex(
+        fortigate.FortiGateValueError, 'exceeds the 20-bit host range'
+    ):
+      self._render_target(
+          'fortigate policy-id-prefix 125 from-id 1048575', terms
+      )
+
+  def testPolicyIdPrefixWithUniqueTermPrefixesOverridesZoneHashBlock(self):
+    """Tests that policy-id-prefix replaces unique-term-prefixes' block IDs."""
+    terms = textwrap.dedent("""\
+        term allow-dns {
+          protocol:: udp
+          action:: accept
+        }
+        term deny-the-rest {
+          action:: deny
+        }
+        """)
+    output = self._render_target(
+        'fortigate from-zone TRUST to-zone UNTRUST unique-term-prefixes '
+        'policy-id-prefix 125',
+        terms,
+    )
+    self.assertIn(
+        '    edit 131072001\n        set name db0fa77c1bf4b093-allow-dns\n',
+        output,
+    )
+    self.assertIn(
+        '    edit 131072002\n'
+        '        set name db0fa77c1bf4b093-deny-the-rest\n',
+        output,
+    )
+
+  def testUniqueTermPrefixesWithoutPolicyIdPrefixCountsFromZoneHash(self):
+    """Tests that unique-term-prefixes counts from the zone hash by default."""
+    terms = textwrap.dedent("""\
+        term allow-dns {
+          protocol:: udp
+          action:: accept
+        }
+        term deny-the-rest {
+          action:: deny
+        }
+        """)
+    output = self._render_target(
+        'fortigate from-zone TRUST to-zone UNTRUST unique-term-prefixes',
+        terms,
+    )
+    self.assertIn(
+        '    edit 362210000\n        set name db0fa77c1bf4b093-allow-dns\n',
+        output,
+    )
+    self.assertIn(
+        '    edit 362210001\n'
+        '        set name db0fa77c1bf4b093-deny-the-rest\n',
+        output,
+    )
+
+  def testTermsWithSame20BitHashUnderSamePrefixRaise(self):
+    """Tests two terms whose hashes share the same low 20 bits, 0xcaa26."""
+    terms = textwrap.dedent("""\
+        term term-524 {
+          protocol:: tcp
+          action:: accept
+        }
+        term term-560 {
+          protocol:: udp
+          action:: accept
+        }
+        """)
+    with self.assertRaisesRegex(
+        fortigate.FortiGateDuplicatePolicyIdError,
+        'term-524 and term-560 get the same policy ID, 131901990',
+    ):
+      self._render_target(
+          'fortigate hash-policy-ids policy-id-prefix 125', terms
+      )
+
+  def _render_two_filters(self, first_target, second_target):
+    """Renders allow-dns under first_target, allow-web under second_target."""
+    policy_text = textwrap.dedent(f"""\
+        header {{
+          target:: {first_target}
+        }}
+        term allow-dns {{
+          protocol:: udp
+          action:: accept
+        }}
+        header {{
+          target:: {second_target}
+        }}
+        term allow-web {{
+          protocol:: tcp
+          action:: accept
+        }}
+        """)
+    return str(
+        fortigate.Fortigate(
+            policy.ParsePolicy(policy_text, self.naming), EXP_INFO
+        )
+    )
+
+  def testFiltersWithSamePrefixAndIncrementalIdsRaise(self):
+    """Tests that two incremental filters cannot share a policy-id-prefix."""
+    with self.assertRaisesRegex(
+        fortigate.FortiGateDuplicatePolicyIdError,
+        r'allow-dns and allow-web get the same policy ID, 131072001\.',
+    ):
+      self._render_two_filters(
+          'fortigate policy-id-prefix 125', 'fortigate policy-id-prefix 125'
+      )
+
+  def testFiltersWithSameFromIdRaise(self):
+    """Tests that two filters cannot count up over the same policy IDs."""
+    with self.assertRaisesRegex(
+        fortigate.FortiGateDuplicatePolicyIdError,
+        r'allow-dns and allow-web get the same policy ID, 2\.',
+    ):
+      self._render_two_filters('fortigate from-id 2', 'fortigate from-id 2')
+
+  def testFromIdEqualToHashedPrefixedIdRaises(self):
+    """Tests a from-id colliding with a hashed prefixed ID in another filter.
+
+    With hash-policy-ids and policy-id-prefix 1, allow-dns gets ID 1435428.
+    """
+    with self.assertRaisesRegex(
+        fortigate.FortiGateDuplicatePolicyIdError,
+        r'allow-dns and allow-web get the same policy ID, 1435428\.',
+    ):
+      self._render_two_filters(
+          'fortigate hash-policy-ids policy-id-prefix 1',
+          'fortigate from-id 1435428',
+      )
+
+  def testFiltersWithoutFromIdBothHavePolicyIdZero(self):
+    """Tests that ID 0, which the FortiGate replaces, can be in two filters."""
+    output = self._render_two_filters(
+        'fortigate ngfw-mode profile-based',
+        'fortigate ngfw-mode profile-based',
+    )
+    self.assertIn('    edit 0\n        set name allow-dns\n', output)
+    self.assertIn('    edit 0\n        set name allow-web\n', output)
+
+  def testHashPolicyIdsWithFromIdRaises(self):
+    """Tests that a filter cannot combine from-id with hash-policy-ids."""
+    term = self.fmt.format(TERM_TEMPLATE)
+    with self.assertRaisesRegex(
+        fortigate.FilterError, 'from-id or hash-policy-ids, not both'
+    ):
+      self._render_target('fortigate from-id 2 hash-policy-ids', term)
+
+  def testFromIdExceedingHostBitsWithPolicyIdPrefixRaises(self):
+    """Tests that from-id with policy-id-prefix must fit in 20 host bits."""
+    term = self.fmt.format(TERM_TEMPLATE)
+    with self.assertRaisesRegex(
+        fortigate.FilterError, 'from-id with policy-id-prefix must be at most'
+    ):
+      self._render_target(
+          'fortigate from-id 1048576 policy-id-prefix 125', term
+      )
+
+  def testBadPolicyIdPrefixRaises(self):
+    """Tests that the prefix must be a whole number from 1 to 2047."""
+    term = self.fmt.format(TERM_TEMPLATE)
+    # '\u00b2' (superscript two) is a digit to str.isdigit() but not to int().
+    for value in ('0', '2048', 'many', '\u00b2'):
+      with self.subTest(value=value):
+        with self.assertRaisesRegex(fortigate.FilterError, 'policy-id-prefix'):
+          self._render_target(f'fortigate policy-id-prefix {value}', term)
+
+  def testLargestPolicyIdPrefix(self):
+    """Tests hashed and incremental IDs with the largest prefix, 2047."""
+    term = textwrap.dedent("""\
+        term allow-dns {
+          protocol:: udp
+          action:: accept
+        }
+        """)
+    self.assertIn(
+        '    edit 2146821924\n        set name allow-dns\n',
+        self._render_target(
+            'fortigate hash-policy-ids policy-id-prefix 2047', term
+        ),
+    )
+    self.assertIn(
+        '    edit 2146435073\n        set name allow-dns\n',
+        self._render_target('fortigate policy-id-prefix 2047', term),
+    )
+
   def testDuplicateFilterArguments(self):
     """Tests duplicate filter keys or incomplete zones raise FilterError."""
     term = self.fmt.format(TERM_TEMPLATE)
