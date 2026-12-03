@@ -266,20 +266,11 @@ class ObjectsContainer():
     for addrgrp_name, addrgrp_item in self._dict_addrgrps.items():
       if addrgrp_item[0] == ip_v:
         address = addrgrp_item[1]
-        exclude_address = addrgrp_item[2]
         addrgrps += [f'{_SP}edit "{addrgrp_name}"']
         if self.verbose:
           addrgrps += [f'{_SP * 2}set comment "{_DEFAULT_COMMENT}"']
-        if address:
-          quoted_members = ('"' + v + '"' for v in address)
-          addrgrps += [f'{_SP * 2}set member {" ".join(quoted_members)}']
-        else:
-          addrgrps += [_SP * 2 + 'set member "all"']
-        if exclude_address:
-          addrgrps += [_SP * 2 + 'set exclude enable']
-          quoted_excludes = ('"' + v + '"' for v in exclude_address)
-          exclude_members = ' '.join(quoted_excludes)
-          addrgrps += [f'{_SP * 2}set exclude-member {exclude_members}']
+        quoted_members = ('"' + v + '"' for v in address)
+        addrgrps += [f'{_SP * 2}set member {" ".join(quoted_members)}']
         addrgrps += [_SP + 'next']
 
     return addrgrps
@@ -351,46 +342,29 @@ class ObjectsContainer():
       self,
       addrgrp_name,
       address,
-      address_exclude,
       ip_v,
       max_members=0):
     """Generates an address or address groups.
 
     If max_members is set, a group with more members is split into groups
     named <addrgrp_name>-1, <addrgrp_name>-2, ... of at most max_members
-    members each. Every one of them excludes the whole address_exclude list.
+    members each.
 
     Args:
       addrgrp_name: a string. name of address group
       address: a string. ipv4 or ipv6 address
-      address_exclude: a string. ipv4 or ipv6 address
       ip_v: an integer. 4 or 6 for ipVersion
       max_members: an integer. Most members of one address group, or 0 for no
         limit.
 
     Returns:
       A list of strings: the names the policy refers to.
-
-    Raises:
-      FortiGateValueError: address_exclude has more than max_members
-        addresses.
     """
-    if not address and not address_exclude:
+    if not address:
       return ['all']
 
-    if not address_exclude:
-      if len(address) == 1:
-        return [address[0]]
-
-    # The maximum also applies to the excluded addresses, counted separately
-    # from the members. Excluded addresses cannot be split up, since they must
-    # be excluded in every split address group, so more excluded addresses
-    # than the maximum is an error.
-    if max_members and len(address_exclude) > max_members:
-      raise FortiGateValueError(
-          f'Address group {addrgrp_name} excludes {len(address_exclude)} '
-          f'addresses, more than maximum-address-group-members '
-          f'({max_members}).')
+    if len(address) == 1:
+      return [address[0]]
 
     if not max_members or len(address) <= max_members:
       groups = {addrgrp_name: address}
@@ -403,7 +377,7 @@ class ObjectsContainer():
 
     for name, members in groups.items():
       if name not in self._dict_addrgrps:
-        self._dict_addrgrps[name] = [ip_v, members, address_exclude]
+        self._dict_addrgrps[name] = [ip_v, members]
 
     return list(groups)
 
@@ -546,11 +520,45 @@ _FILTER_ADDRESS_FAMILIES = {
 }
 
 
+# The address that covers every address of an IP version.
+_ANY_ADDRESS = {
+    4: nacaddr.IP('0.0.0.0/0'),
+    6: nacaddr.IP('::/0'),
+}
+
+
+def _subtract_excludes(addresses, excludes, ip_v):
+  """Returns the addresses of one IP version after subtracting excludes.
+
+  An empty addresses list means any address of ip_v (0.0.0.0/0 or ::/0) before
+  excludes are subtracted.
+
+  Args:
+    addresses: list of nacaddr addresses.
+    excludes: list of nacaddr addresses to subtract from addresses.
+    ip_v: the IP version, 4 or 6, of the addresses to return.
+
+  Returns:
+    A sorted list of nacaddr addresses, each of them once.
+  """
+  addresses_v = [a for a in addresses if a.version == ip_v]
+  if not addresses:
+    addresses_v = [_ANY_ADDRESS[ip_v]]
+  # Subtract every exclude from every address. nacaddr.AddressListExclude is
+  # not used here: with collapse_addrs=False it can leave an address that is
+  # inside an exclude if another address contains that address, and
+  # policy.Term.AddressCleanup keeps such addresses apart.
+  for exclude in excludes:
+    if exclude.version == ip_v:
+      addresses_v = nacaddr.RemoveAddressFromList(addresses_v, exclude)
+  return sorted(set(addresses_v))
+
+
 def _address_families(addresses, excludes):
   """Returns the address families in addresses after subtracting excludes.
 
-  If addresses is empty even before excludes are considered, returns both 4
-  and 6: no addresses means any address.
+  An empty addresses list means any address of both families (0.0.0.0/0 and
+  ::/0) before excludes are subtracted.
 
   Args:
     addresses: list of nacaddr addresses.
@@ -559,14 +567,9 @@ def _address_families(addresses, excludes):
   Returns:
     A set of IP versions: 4, 6, both or neither.
   """
-  if not addresses:
-    return {4, 6}
   return {
       ip_v for ip_v in (4, 6)
-      if nacaddr.AddressListExclude(
-          [a for a in addresses if a.version == ip_v],
-          [a for a in excludes if a.version == ip_v],
-          collapse_addrs=False)
+      if _subtract_excludes(addresses, excludes, ip_v)
   }
 
 
@@ -748,12 +751,14 @@ class Term(aclgenerator.Term):
     """Returns the policy lines for the source or the destination addresses.
 
     Adds one line per family: addr_field, with a 6 suffix for IPv6, set to the
-    address object or address groups for the addresses of that family, which
-    this registers in the object container, or to 'all' if there are neither
-    addresses nor excludes of that family.
+    address object or address groups for the addresses of that family that
+    are left after subtracting excludes, which this registers in the object
+    container, or to 'all' if there are neither addresses nor excludes of that
+    family.
 
     Args:
-      families: set of IP versions (4 and/or 6) to render.
+      families: set of IP versions (4 and/or 6) to render. Each one must have
+        addresses left after subtracting excludes, see _address_families.
       addr_field: 'srcaddr' or 'dstaddr'.
       group_name: name of the address group; the IPv6 one gets a 6 suffix.
       addresses: list of nacaddr addresses.
@@ -761,18 +766,34 @@ class Term(aclgenerator.Term):
 
     Returns:
       A list of policy lines.
+
+    Raises:
+      FortiGateValueError: if a family in families has no addresses left
+        after subtracting excludes.
     """
     lines = []
     for ip_v in sorted(families):
       suffix = '' if ip_v == 4 else '6'
       addresses_v = [a for a in addresses if a.version == ip_v]
-      excludes_v = [a for a in excludes if a.version == ip_v]
-      self._generate_address_names(addresses_v, excludes_v)
+      if any(a.version == ip_v for a in excludes):
+        # A FortiGate address group can exclude addresses ("set exclude
+        # enable"), but FortiOS refuses to change the members or the excluded
+        # members of such a group while a policy uses it ("Can not modify
+        # members or exclude-members, this exclusion addrgrp is referenced"),
+        # and that one error fails the whole config update. So subtract the
+        # excludes here and render the addresses that are left.
+        addresses_v = _subtract_excludes(addresses, excludes, ip_v)
+        # No addresses are rendered as 'all' below. So if nothing is left,
+        # stop: the policy would match every address instead of none.
+        if not addresses_v:
+          raise FortiGateValueError(
+              f'Term {self._term.name} has no addresses left for '
+              f'{addr_field}{suffix} after subtracting excludes.')
+      self._generate_address_names(addresses_v)
       # ['all'] if there are neither addresses nor excludes of this family.
       names = self._obj_container.generate_address_or_addrgrp(
           group_name + suffix,
           [a.with_prefixlen for a in addresses_v],
-          [a.with_prefixlen for a in excludes_v],
           ip_v,
           self.maximum_address_group_members)
       members = ' '.join(f"'{name}'" for name in names)

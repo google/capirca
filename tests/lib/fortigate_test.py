@@ -546,24 +546,34 @@ class FortigateTest(unittest.TestCase):
                       'bad_proto', 22)
 
   def testAddressExcludeV6(self):
-    """Tests that IPv6 address excludes are rendered correctly in addrgrp6."""
+    """Tests that an IPv6 exclude is subtracted from the IPv6 addresses."""
+    hosts = {
+        'NET6': [nacaddr.IP('2001:db8::/32')],
+        'EXCLUDED6': [nacaddr.IP('2001:db8:4000::/34')],
+    }
+    self.naming.GetNetAddr.side_effect = lambda host: hosts[host]
     term = textwrap.dedent("""\
-        term test-v6-exclude {
-          source-address:: SOME_HOST6
-          destination-address:: SOME_HOST6
-          destination-exclude:: SOME_EXCLUDE6
+        term net6 {
+          destination-address:: NET6
+          destination-exclude:: EXCLUDED6
           action:: accept
         }
         """)
     parsed_policy = policy.ParsePolicy(GOOD_HEADER + term, self.naming)
     acl = fortigate.Fortigate(parsed_policy, EXP_INFO)
     output = str(acl)
-    self.assertIn('config firewall addrgrp6', output)
-    self.assertIn('edit "test-v6-exclude-dstgrp6"', output)
-    self.assertIn('set member "fec0::/10"', output)
-    self.assertIn('set exclude enable', output)
-    self.assertIn('set exclude-member "fec0:1::/32"', output)
-    self.assertIn("set dstaddr6 'test-v6-exclude-dstgrp6'", output)
+    expected_addrgrp = textwrap.dedent("""\
+        config firewall addrgrp6
+            edit "net6-dstgrp6"
+                set comment ""
+                set member "2001:db8::/34" "2001:db8:8000::/33"
+            next
+        end
+        """)
+    self.assertIn(expected_addrgrp, output)
+    self.assertIn("set dstaddr6 'net6-dstgrp6'\n", output)
+    self.assertNotIn('set exclude', output)
+    self.assertNotIn('2001:db8:4000::/34', output)
 
   def testFromZoneToZoneUniqueTermPrefixes(self):
     """Tests that unique-term-prefixes prepends a zone hash digest to term name and caps length at 35."""
@@ -1159,20 +1169,16 @@ Line 2 with multiline"
     self.assertIn(expected_addrgrps, output)
     self.assertIn("set srcaddr6 'big6-srcgrp6-1' 'big6-srcgrp6-2'\n", output)
 
-  def testSplitAddressGroupKeepsExcludes(self):
-    """Tests that every group split from a group excludes the whole list."""
+  def testAddressesLeftAfterExcludesOverMaximumAreSplit(self):
+    """Tests that the maximum counts the addresses left after the excludes."""
     hosts = {
-        'BIG': [
-            nacaddr.IP('10.0.0.0/24'),
-            nacaddr.IP('10.0.2.0/24'),
-            nacaddr.IP('10.0.4.0/24'),
-        ],
-        'EXCLUDED': [nacaddr.IP('10.0.2.128/25')],
+        'NET': [nacaddr.IP('10.0.0.0/24')],
+        'EXCLUDED': [nacaddr.IP('10.0.0.32/27')],
     }
     self.naming.GetNetAddr.side_effect = lambda host: hosts[host]
     term = textwrap.dedent("""\
-        term big {
-          source-address:: BIG
+        term net {
+          source-address:: NET
           source-exclude:: EXCLUDED
           protocol:: tcp
           action:: accept
@@ -1181,24 +1187,25 @@ Line 2 with multiline"
     output = self._render_with_maximum(term, 2)
     expected_addrgrps = textwrap.dedent("""\
         config firewall addrgrp
-            edit "big-srcgrp-1"
+            edit "net-srcgrp-1"
                 set comment ""
-                set member "10.0.0.0/24" "10.0.2.0/24"
-                set exclude enable
-                set exclude-member "10.0.2.128/25"
+                set member "10.0.0.0/27" "10.0.0.64/26"
             next
-            edit "big-srcgrp-2"
+            edit "net-srcgrp-2"
                 set comment ""
-                set member "10.0.4.0/24"
-                set exclude enable
-                set exclude-member "10.0.2.128/25"
+                set member "10.0.0.128/25"
             next
         end
         """)
     self.assertIn(expected_addrgrps, output)
+    self.assertIn("set srcaddr 'net-srcgrp-1' 'net-srcgrp-2'\n", output)
 
-  def testExcludesOverMaximumRaise(self):
-    """Tests that more excludes than the maximum is an error."""
+  def testMoreExcludesThanMaximumAreSubtracted(self):
+    """Tests that the maximum does not limit the number of excludes.
+
+    The excludes are subtracted, so they are not members of a group. 9
+    addresses are left here, which makes 5 groups.
+    """
     hosts = {
         'WIDE': [nacaddr.IP('10.0.0.0/16')],
         'EXCLUDED': [
@@ -1216,10 +1223,10 @@ Line 2 with multiline"
           action:: accept
         }
         """)
-    with self.assertRaisesRegex(
-        fortigate.FortiGateValueError, 'wide-srcgrp excludes 3 addresses'
-    ):
-      self._render_with_maximum(term, 2)
+    self.assertIn(
+        "set srcaddr 'wide-srcgrp-1' 'wide-srcgrp-2' 'wide-srcgrp-3' "
+        "'wide-srcgrp-4' 'wide-srcgrp-5'\n",
+        self._render_with_maximum(term, 2))
 
   def testBadMaximumAddressGroupMembersRaises(self):
     """Tests that the maximum must be a whole number of 1 or more."""
@@ -1232,11 +1239,11 @@ Line 2 with multiline"
         ):
           self._render_with_maximum(term, value)
 
-  def testNoAddressesAndNoExcludesIsAll(self):
-    """Tests that a side with no addresses and no excludes is 'all'."""
+  def testNoAddressesIsAll(self):
+    """Tests that a side with no addresses is 'all'."""
     container = fortigate.ObjectsContainer()
     self.assertEqual(
-        container.generate_address_or_addrgrp('t-srcgrp', [], [], 4, 2),
+        container.generate_address_or_addrgrp('t-srcgrp', [], 4, 2),
         ['all'],
     )
 
@@ -1359,26 +1366,168 @@ Line 2 with multiline"
     self.assertNotIn('addr6', output)
     self.assertNotIn('fec0::/10', output)
 
-  def testSourceExcludeWithoutSourceAddresses(self):
-    """Tests a source exclude without source addresses.
+  def testExcludeIsSubtractedFromAddresses(self):
+    """Tests that an address group holds the addresses left after excludes.
 
-    The excluded family becomes an address group of 'all' minus the exclude;
-    the other family stays 'all'.
+    FortiOS refuses to change an address group with "set exclude enable" while
+    a policy uses it, so the group must not exclude addresses itself.
     """
+    hosts = {
+        'TWO': [nacaddr.IP('10.0.0.0/24'), nacaddr.IP('10.0.2.0/24')],
+        'EXCLUDED': [nacaddr.IP('10.0.2.128/25')],
+    }
+    self.naming.GetNetAddr.side_effect = lambda host: hosts[host]
     term = textwrap.dedent("""\
-        term any-but-some-host {
-          source-exclude:: SOME_HOST
+        term two {
+          source-address:: TWO
+          source-exclude:: EXCLUDED
+          protocol:: tcp
+          action:: accept
+        }
+        """)
+    expected_objects = textwrap.dedent("""\
+        config firewall address
+            edit "10.0.0.0/24"
+                set comment ""
+                set subnet 10.0.0.0 255.255.255.0
+            next
+            edit "10.0.2.0/25"
+                set comment ""
+                set subnet 10.0.2.0 255.255.255.128
+            next
+        end
+
+        config firewall addrgrp
+            edit "two-srcgrp"
+                set comment ""
+                set member "10.0.0.0/24" "10.0.2.0/25"
+            next
+        end
+        """)
+    output = self._render(term)
+    self.assertIn(expected_objects, output)
+    self.assertIn("set srcaddr 'two-srcgrp'\n", output)
+    self.assertNotIn('set exclude', output)
+
+  def testExcludeIsSubtractedFromAddressInsideAnotherAddress(self):
+    """Tests an exclude that covers an address inside another address.
+
+    10.0.0.0/10 is inside the exclude, so none of it is left, although the
+    policy parser keeps it apart from 10.0.0.0/8 because of the exclude.
+    """
+    hosts = {
+        'NETS': [nacaddr.IP('10.0.0.0/8'), nacaddr.IP('10.0.0.0/10')],
+        'EXCLUDED': [nacaddr.IP('10.0.0.0/9')],
+    }
+    self.naming.GetNetAddr.side_effect = lambda host: hosts[host]
+    term = textwrap.dedent("""\
+        term nets {
+          source-address:: NETS
+          source-exclude:: EXCLUDED
+          protocol:: tcp
+          action:: accept
+        }
+        """)
+    output = self._render(term)
+    self.assertIn("set srcaddr '10.128.0.0/9'\n", output)
+    self.assertNotIn('10.0.0.0/10', output)
+
+  def testAddressLeftOfTwoAddressesIsRenderedOnce(self):
+    """Tests that an address left of two of the addresses is a member once.
+
+    10.32.0.0/11 is left of both 10.0.0.0/8 and 10.0.0.0/10.
+    """
+    hosts = {
+        'NETS': [nacaddr.IP('10.0.0.0/8'), nacaddr.IP('10.0.0.0/10')],
+        'EXCLUDED': [nacaddr.IP('10.0.0.0/11')],
+    }
+    self.naming.GetNetAddr.side_effect = lambda host: hosts[host]
+    term = textwrap.dedent("""\
+        term nets {
+          source-address:: NETS
+          source-exclude:: EXCLUDED
           protocol:: tcp
           action:: accept
         }
         """)
     expected_addrgrp = textwrap.dedent("""\
         config firewall addrgrp
-            edit "any-but-some-host-srcgrp"
+            edit "nets-srcgrp"
                 set comment ""
-                set member "all"
-                set exclude enable
-                set exclude-member "10.0.0.0/8"
+                set member "10.32.0.0/11" "10.64.0.0/10" "10.128.0.0/9"
+            next
+        end
+        """)
+    # Keep both addresses: the policy parser would merge them otherwise.
+    self.assertIn(expected_addrgrp, self._render(term, optimize=False))
+
+  def testExcludeLeavingOneAddressNeedsNoAddressGroup(self):
+    """Tests that one address left after excludes is used without a group."""
+    hosts = {
+        'NET': [nacaddr.IP('10.0.0.0/24')],
+        'EXCLUDED': [nacaddr.IP('10.0.0.128/25')],
+    }
+    self.naming.GetNetAddr.side_effect = lambda host: hosts[host]
+    term = textwrap.dedent("""\
+        term net {
+          source-address:: NET
+          source-exclude:: EXCLUDED
+          protocol:: tcp
+          action:: accept
+        }
+        """)
+    output = self._render(term)
+    self.assertIn("set srcaddr '10.0.0.0/25'\n", output)
+    self.assertNotIn('config firewall addrgrp', output)
+
+  def testExcludeOutsideAddressesChangesNothing(self):
+    """Tests that an exclude outside the addresses leaves them as they are."""
+    hosts = {
+        'TWO': [nacaddr.IP('10.0.0.0/24'), nacaddr.IP('10.0.2.0/24')],
+        'ELSEWHERE': [nacaddr.IP('192.168.0.0/24')],
+    }
+    self.naming.GetNetAddr.side_effect = lambda host: hosts[host]
+    term = textwrap.dedent("""\
+        term two {
+          source-address:: TWO
+          source-exclude:: ELSEWHERE
+          protocol:: tcp
+          action:: accept
+        }
+        """)
+    expected_addrgrp = textwrap.dedent("""\
+        config firewall addrgrp
+            edit "two-srcgrp"
+                set comment ""
+                set member "10.0.0.0/24" "10.0.2.0/24"
+            next
+        end
+        """)
+    output = self._render(term)
+    self.assertIn(expected_addrgrp, output)
+    self.assertNotIn('192.168.0.0', output)
+
+  def testSourceExcludeWithoutSourceAddresses(self):
+    """Tests a source exclude without source addresses.
+
+    The excluded family becomes an address group of every address of that
+    family that is left after the exclude; the other family stays 'all'.
+    """
+    self.naming.GetNetAddr.side_effect = lambda host: [
+        nacaddr.IP('64.0.0.0/2')
+    ]
+    term = textwrap.dedent("""\
+        term any-but-quarter {
+          source-exclude:: QUARTER
+          protocol:: tcp
+          action:: accept
+        }
+        """)
+    expected_addrgrp = textwrap.dedent("""\
+        config firewall addrgrp
+            edit "any-but-quarter-srcgrp"
+                set comment ""
+                set member "0.0.0.0/2" "128.0.0.0/1"
             next
         end
         """)
@@ -1386,7 +1535,7 @@ Line 2 with multiline"
         textwrap.dedent("""\
             set dstaddr 'all'
             set dstaddr6 'all'
-            set srcaddr 'any-but-some-host-srcgrp'
+            set srcaddr 'any-but-quarter-srcgrp'
             set srcaddr6 'all'
             set action accept
             """),
@@ -1395,6 +1544,53 @@ Line 2 with multiline"
     output = self._render(term)
     self.assertIn(expected_addrgrp, output)
     self.assertIn(expected_policy, output)
+
+  def testExcludeOfWholeFamilyWithoutAddressesDropsIt(self):
+    """Tests that excluding all of IPv6 from any source leaves only IPv4."""
+    self.naming.GetNetAddr.side_effect = lambda host: [nacaddr.IP('::/0')]
+    term = textwrap.dedent("""\
+        term any-but-ipv6 {
+          source-exclude:: ANY6
+          protocol:: tcp
+          action:: accept
+        }
+        """)
+    expected = textwrap.indent(
+        textwrap.dedent("""\
+            set dstaddr 'all'
+            set srcaddr 'all'
+            set action accept
+            """),
+        ' ' * 8,
+    )
+    output = self._render(term)
+    self.assertIn(expected, output)
+    self.assertNotIn('addr6', output)
+
+  def testExcludesOfBothFamiliesWithoutAddresses(self):
+    """Tests that each family gets what the excludes leave of that family."""
+    self.naming.GetNetAddr.side_effect = lambda host: [
+        nacaddr.IP('128.0.0.0/1'),
+        nacaddr.IP('8000::/1'),
+    ]
+    term = textwrap.dedent("""\
+        term lower-halves {
+          source-exclude:: UPPER_HALVES
+          protocol:: tcp
+          action:: accept
+        }
+        """)
+    expected = textwrap.indent(
+        textwrap.dedent("""\
+            set dstaddr 'all'
+            set dstaddr6 'all'
+            set srcaddr '0.0.0.0/1'
+            set srcaddr6 '::/1'
+            set action accept
+            """),
+        ' ' * 8,
+    )
+    self.assertIn(expected, self._render(term))
 
   def testExcludeRemovingFamilyDropsIt(self):
     """Tests that a family fully excluded from the source is not rendered."""
