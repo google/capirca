@@ -21,6 +21,7 @@ from __future__ import division
 from __future__ import print_function
 from __future__ import unicode_literals
 
+import copy
 import datetime
 import hashlib
 from absl import logging
@@ -42,6 +43,9 @@ _SUPPORT_VERBATIM_TERM = False
 _COMMENT_MAX_LENGTH = 1024
 # Well-known prefix of the IPv6 addresses that NAT64 translates (RFC 6052).
 _NAT64_PREFIX = nacaddr.IP('64:ff9b::/96')
+# The NAT64 policy of a term (see _needs_nat64_policy) has the name of the
+# term with this suffix.
+_NAT64_POLICY_NAME_SUFFIX = '-n64'
 # FortiOS rejects a custom service with more port ranges than this.
 _MAX_SERVICE_PORT_RANGES = 16
 # FortiGate policy IDs are positive decimal integers; staying within 31 bits
@@ -611,6 +615,47 @@ def _overlaps_nat64_prefix(addresses, excludes):
   return any(a.overlaps(_NAT64_PREFIX) for a in remaining)
 
 
+def _needs_nat64_policy(term, filter_families):
+  """Returns whether a term needs a policy of its own for NAT64 sessions.
+
+  With central NAT, FortiGate translates a NAT64 session only if it matches an
+  accept policy that enables NAT64. FortiGate does not match IPv4 to IPv4
+  sessions against such a policy. So a term that accepts traffic to NAT64
+  addresses needs two policies: one that does not enable NAT64 and one that
+  does.
+
+  Args:
+    term: the policy.Term to render.
+    filter_families: set of IP versions (4 and/or 6) that the filter renders.
+
+  Returns:
+    True if term is an accept term whose policy has IPv4 and IPv6 addresses
+    and whose IPv6 destination addresses can include a NAT64 address.
+  """
+  # A deny or reject term renders one policy, without NAT64.
+  # TODO(b/594813678): Test on a device whether such a policy applies to NAT64
+  # sessions. If it does not, the term does not block the NAT64 sessions that
+  # a later term accepts, and the render should fail instead.
+  if not term.action or term.action[0] != 'accept':
+    return False
+  families = filter_families & _address_families(
+      term.source_address,
+      term.source_address_exclude,
+  ) & _address_families(
+      term.destination_address,
+      term.destination_address_exclude,
+  )
+  # FortiGate rejects a policy that enables NAT64 without both IPv4 and IPv6
+  # addresses ("IPv4 and IPv6 addresses must be specified when NAT64 is
+  # enable"), and that one error fails the whole config push.
+  if families != {4, 6}:
+    return False
+  return _overlaps_nat64_prefix(
+      term.destination_address,
+      term.destination_address_exclude,
+  )
+
+
 class Term(aclgenerator.Term):
   """Single Firewall Policy."""
 
@@ -627,7 +672,6 @@ class Term(aclgenerator.Term):
       to_zone='',
       address_families=_FILTER_ADDRESS_FAMILIES['mixed'],
       maximum_address_group_members=0,
-      nat64=False,
       policy_id=0,
   ):
     super().__init__(term)
@@ -639,9 +683,15 @@ class Term(aclgenerator.Term):
     self.to_zone = to_zone
     self.address_families = address_families
     self.maximum_address_group_members = maximum_address_group_members
-    self.nat64 = nat64
+    # Whether the policy enables NAT64. Only the NAT64 policy of a term does
+    # (see Fortigate._nat64_policy).
+    self.nat64 = False
 
     self.id_ = policy_id
+    # Policy names are unique on a FortiGate, so the NAT64 policy of a term
+    # has a name of its own. The address groups and services of the term have
+    # the name of the term in both of its policies.
+    self.policy_name = term.name
 
   def _get_services_name(self, protocols, destination_ports, source_ports):
     """Get the service name, if not exist create it.
@@ -875,30 +925,6 @@ class Term(aclgenerator.Term):
     except ValueError as e:
       raise FortiGateScheduleDateError('Expiration is invalid datetime format.') from e
 
-  def _enables_nat64(self, action, families):
-    """Returns whether the policy gets "set nat64 enable".
-
-    With central NAT, FortiGate translates a NAT64 session only if it matches
-    an accept policy that enables NAT64. So with the nat64 option, accept
-    policies with IPv4 and IPv6 addresses enable it if their IPv6 destination
-    addresses can include a NAT64 address.
-
-    Args:
-      action: the action of the policy, as process_action_setting returns it.
-      families: set of IP versions (4 and/or 6) the policy renders.
-    """
-    if not self.nat64 or action != 'accept':
-      return False
-    # FortiGate rejects a policy that enables NAT64 without both IPv4 and IPv6
-    # addresses ("IPv4 and IPv6 addresses must be specified when NAT64 is
-    # enable"), and that one error fails the whole config push.
-    if families != {4, 6}:
-      return False
-    return _overlaps_nat64_prefix(
-        self._term.destination_address,
-        self._term.destination_address_exclude,
-    )
-
   def __str__(self):
     lines = []
 
@@ -911,15 +937,16 @@ class Term(aclgenerator.Term):
     if self._term.action[0] == 'next':
       return ''
 
-    lines += [f'{_SP * 2}set name {self._term.name}']
+    lines += [f'{_SP * 2}set name {self.policy_name}']
     # Owner (implement as comment)
-    if not self._term.comment:
-      self._term.comment = [_DEFAULT_COMMENT]
+    # Copy the comment of the term instead of adding the owner to it, as the
+    # NAT64 policy of the term renders the same comment.
+    comment = list(self._term.comment or [_DEFAULT_COMMENT])
     if self._term.owner:
-      self._term.comment += [f'Owner: {self._term.owner}']
-    if self._term.comment and self._term.verbose:
+      comment += [f'Owner: {self._term.owner}']
+    if comment and self._term.verbose:
       clean_comment = self._obj_container.fix_comment_length(
-          ' '.join(self._term.comment)
+          ' '.join(comment)
       )
       lines += [f'{_SP * 2}set comments "{clean_comment}"']
     # fortigate local-in policy exception
@@ -979,7 +1006,7 @@ class Term(aclgenerator.Term):
     lines += [f'{_SP * 2}set action {action_str}']
     if action == 'reject':
       lines += [_SP * 2 + 'set send-deny-packet enable']
-    if self._enables_nat64(action, families):
+    if self.nat64:
       lines += [_SP * 2 + 'set nat64 enable']
 
     services = self._get_services_name(
@@ -1157,6 +1184,9 @@ class Fortigate(aclgenerator.ACLGenerator):
     exp_info_date = current_date + datetime.timedelta(weeks=exp_info)
 
     term_dup_check = set()
+    # The names of the NAT64 policies. They are in term_dup_check too; this
+    # tells a term with the name of a NAT64 policy from a duplicate term.
+    nat64_policy_names = set()
     # The term name behind every policy ID, other than 0, that the filters of
     # pol have given out. The filters share it, because they all go into the
     # same FortiGate config, where two policies cannot have the same ID.
@@ -1180,10 +1210,13 @@ class Fortigate(aclgenerator.ACLGenerator):
       # maximum-address-group-members n: address groups with more than n
       # members are split into groups of at most n members. Use it for
       # FortiGates that limit the size of an address group.
-      # nat64: an accept policy with IPv4 and IPv6 addresses gets "set nat64
-      # enable" if its IPv6 destination addresses overlap 64:ff9b::/96. Use it
-      # for zone pairs that carry NAT64 traffic through central NAT. It has no
-      # effect with inet or inet6. fortigatelocalin does not take it.
+      # nat64: an accept term with IPv4 and IPv6 addresses gets a second
+      # policy, which has "set nat64 enable", if its IPv6 destination
+      # addresses overlap 64:ff9b::/96. That NAT64 policy has the name of the
+      # term with a -n64 suffix and gets its own policy ID from the filter's ID
+      # scheme. Use nat64 for zone pairs that carry NAT64 traffic through
+      # central NAT. It has no effect with inet or inet6. fortigatelocalin does
+      # not take it.
       filter_options = header.FilterOptions(self._PLATFORM)
 
       verbose = True
@@ -1343,12 +1376,10 @@ class Fortigate(aclgenerator.ACLGenerator):
           continue
         if self._PLATFORM in term.platform_exclude:
           continue
-        if unique_term_prefixes and self.from_zone and self.to_zone:
-          avail_prefix_len = self._TERM_MAX_LENGTH - 1 - len(term.name)
-          prefix_len = max(4, min(self._TERM_PREFIX_LENGTH, avail_prefix_len))
-          prefix = self.HexDigest(self.from_zone + self.to_zone, prefix_len)
-          term.name = f'{prefix}-{term.name}'
-        term.name = self.FixTermLength(term.name, truncate=True)
+        # The name of the term before unique-term-prefixes changes it. The
+        # NAT64 policy of the term gets its name from this name too.
+        original_term_name = term.name
+        term.name = self._policy_name(original_term_name, unique_term_prefixes)
 
         filter_name = header.FilterName(self._PLATFORM)
         if term.stateless_reply:
@@ -1376,6 +1407,10 @@ class Fortigate(aclgenerator.ACLGenerator):
                 'will not be rendered.',
                 term.name, filter_name)
             continue
+        if term.name in nat64_policy_names:
+          raise FortiGateDuplicateTermError(
+              f'Term {term.name} has the name of the NAT64 policy of another '
+              'term.')
         if term.name in term_dup_check:
           raise FortiGateDuplicateTermError(f"You have a duplicate term: {term.name}")
         term_dup_check.add(term.name)
@@ -1389,11 +1424,91 @@ class Fortigate(aclgenerator.ACLGenerator):
             to_zone=self.to_zone,
             address_families=_FILTER_ADDRESS_FAMILIES[address_family],
             maximum_address_group_members=maximum_address_group_members,
-            nat64=nat64,
             policy_id=policy_ids.next_id(term.name),
         )
 
         self.fortigate_policies += [(header, term.name, new_term)]
+
+        if nat64 and _needs_nat64_policy(
+            term, _FILTER_ADDRESS_FAMILIES[address_family]):
+          nat64_term = self._nat64_policy(
+              new_term,
+              original_term_name,
+              unique_term_prefixes,
+              term_dup_check,
+              nat64_policy_names,
+              policy_ids,
+          )
+          self.fortigate_policies += [
+              (header, nat64_term.policy_name, nat64_term)]
+
+  def _nat64_policy(
+      self,
+      policy,
+      term_name,
+      unique_term_prefixes,
+      policy_names,
+      nat64_policy_names,
+      policy_ids,
+  ):
+    """Returns the NAT64 policy of a term.
+
+    The NAT64 policy is a copy of the term's policy with NAT64 enabled. Policy
+    names and IDs are unique on a FortiGate, so the copy gets a name and an ID
+    of its own.
+
+    Args:
+      policy: the Term object for the term's policy without NAT64.
+      term_name: the name of the term before unique-term-prefixes changed it.
+      unique_term_prefixes: whether the filter has unique-term-prefixes.
+      policy_names: set of the policy names in use. The name of the NAT64
+        policy is added to it.
+      nat64_policy_names: set of the names of the NAT64 policies. The name of
+        the NAT64 policy is added to it.
+      policy_ids: the _PolicyIds that gives out the policy IDs of the filter.
+
+    Raises:
+      FortiGateDuplicateTermError: another policy has the name of the NAT64
+        policy.
+    """
+    name = self._policy_name(
+        term_name, unique_term_prefixes, suffix=_NAT64_POLICY_NAME_SUFFIX)
+    if name in policy_names:
+      raise FortiGateDuplicateTermError(
+          f'The NAT64 policy of term {policy.policy_name} has the name of '
+          f'another policy: {name}')
+    policy_names.add(name)
+    nat64_policy_names.add(name)
+    nat64_policy = copy.copy(policy)
+    nat64_policy.nat64 = True
+    nat64_policy.policy_name = name
+    nat64_policy.id_ = policy_ids.next_id(name)
+    return nat64_policy
+
+  def _policy_name(self, term_name, unique_term_prefixes, suffix=''):
+    """Returns the name of a policy of the term named term_name.
+
+    The name is term_name followed by suffix. With unique_term_prefixes, it
+    starts with a hash of the zones and a dash. The hash has
+    _TERM_PREFIX_LENGTH digits, or fewer if term_name and suffix need the
+    room, but at least 4. A name that is still longer than _TERM_MAX_LENGTH
+    loses the last characters of term_name. The hash gets shorter before
+    term_name does because term_name identifies the term, while the hash only
+    tells the zone pairs apart.
+
+    Args:
+      term_name: the name of the term.
+      unique_term_prefixes: whether the filter has unique-term-prefixes.
+      suffix: text that tells this policy apart from the term's other policy.
+    """
+    prefix = ''
+    if unique_term_prefixes:
+      avail_prefix_len = (
+          self._TERM_MAX_LENGTH - 1 - len(term_name) - len(suffix))
+      prefix_len = max(4, min(self._TERM_PREFIX_LENGTH, avail_prefix_len))
+      prefix = self.HexDigest(self.from_zone + self.to_zone, prefix_len) + '-'
+    max_term_name_length = self._TERM_MAX_LENGTH - len(prefix) - len(suffix)
+    return prefix + term_name[:max_term_name_length] + suffix
 
   def _get_fw_policies(self):
     target_policies = []

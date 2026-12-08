@@ -2457,6 +2457,419 @@ Line 2 with multiline"
     self.assertNotIn(
         'set nat64', self._render_nat64(term, target='fortigate from-id 2'))
 
+  def testNat64TermRendersPolicyWithoutNat64ThenNat64Policy(self):
+    """Tests that a term to 64:ff9b::/96 renders two policies.
+
+    FortiGate does not match IPv4 to IPv4 sessions against a policy that
+    enables NAT64. So the term keeps its policy without NAT64 and gets a
+    second policy, with NAT64 enabled, for NAT64 sessions.
+    """
+    term = textwrap.dedent("""\
+        term guest-to-internet {
+          source-address:: GUEST GUEST6
+          destination-address:: EXTERNAL NAT64
+          protocol:: tcp
+          action:: accept
+        }
+        """)
+    expected = textwrap.indent(
+        textwrap.dedent("""\
+            edit 2
+                set name guest-to-internet
+                set comments ""
+                set srcintf any
+                set dstintf any
+                set dstaddr '198.51.100.0/24'
+                set dstaddr6 '64:ff9b::/96'
+                set srcaddr '10.1.0.0/16'
+                set srcaddr6 '2001:db8:1::/48'
+                set action accept
+                set service 'ALL_TCP'
+                set schedule always
+            next
+            edit 3
+                set name guest-to-internet-n64
+                set comments ""
+                set srcintf any
+                set dstintf any
+                set dstaddr '198.51.100.0/24'
+                set dstaddr6 '64:ff9b::/96'
+                set srcaddr '10.1.0.0/16'
+                set srcaddr6 '2001:db8:1::/48'
+                set action accept
+                set nat64 enable
+                set service 'ALL_TCP'
+                set schedule always
+            next
+            """),
+        ' ' * 4,
+    )
+    self.assertIn(expected, self._render_nat64(term))
+
+  def testPolicyAfterNat64PolicyGetsNextIdAfterIt(self):
+    """Tests that from-id counts the NAT64 policy like any other policy."""
+    terms = textwrap.dedent("""\
+        term guest-to-internet {
+          source-address:: GUEST GUEST6
+          destination-address:: EXTERNAL NAT64
+          protocol:: tcp
+          action:: accept
+        }
+        term deny-the-rest {
+          action:: deny
+        }
+        """)
+    self.assertIn(
+        '    edit 4\n        set name deny-the-rest\n',
+        self._render_nat64(terms))
+
+  def testNat64PolicyWithHashPolicyIdsDoesNotShiftOtherIds(self):
+    """Tests that hash-policy-ids hashes the -n64 name without shifting IDs."""
+    terms = textwrap.dedent("""\
+        term guest-to-internet {
+          source-address:: GUEST GUEST6
+          destination-address:: EXTERNAL NAT64
+          protocol:: tcp
+          action:: accept
+        }
+        term deny-the-rest {
+          action:: deny
+        }
+        """)
+    output = self._render_nat64(
+        terms,
+        target='fortigate hash-policy-ids policy-id-prefix 125 nat64',
+    )
+    self.assertIn(
+        '    edit 131686387\n        set name guest-to-internet\n', output
+    )
+    self.assertIn(
+        '    edit 131214664\n        set name guest-to-internet-n64\n', output
+    )
+    self.assertIn(
+        '    edit 131671168\n        set name deny-the-rest\n', output
+    )
+
+  def testEstablishedTermGetsNoNat64PolicyAndNoIds(self):
+    """Tests that a term that is not rendered gets neither policy nor an ID."""
+    terms = textwrap.dedent("""\
+        term established-replies {
+          source-address:: GUEST GUEST6
+          destination-address:: EXTERNAL NAT64
+          protocol:: tcp
+          option:: established
+          action:: accept
+        }
+        term guest-to-internet {
+          source-address:: GUEST GUEST6
+          destination-address:: EXTERNAL NAT64
+          protocol:: tcp
+          action:: accept
+        }
+        """)
+    output = self._render_nat64(terms)
+    self.assertNotIn('established-replies', output)
+    self.assertIn('    edit 2\n        set name guest-to-internet\n', output)
+    self.assertIn(
+        '    edit 3\n        set name guest-to-internet-n64\n', output)
+
+  def testNat64PolicyIdIsAutoAssignedWithoutFromId(self):
+    """Tests that the NAT64 policy has ID 0, for auto-assign, without from-id."""
+    term = textwrap.dedent("""\
+        term guest-to-internet {
+          source-address:: GUEST GUEST6
+          destination-address:: EXTERNAL NAT64
+          protocol:: tcp
+          action:: accept
+        }
+        """)
+    self.assertIn(
+        '    edit 0\n        set name guest-to-internet-n64\n',
+        self._render_nat64(term, target='fortigate nat64'))
+
+  def testNat64PolicyGetsNextIdAfterIdDerivedFromZones(self):
+    """Tests the NAT64 policy ID when unique-term-prefixes derives the IDs."""
+    term = textwrap.dedent("""\
+        term guest-to-internet {
+          source-address:: GUEST GUEST6
+          destination-address:: EXTERNAL NAT64
+          protocol:: tcp
+          action:: accept
+        }
+        """)
+    output = self._render_nat64(
+        term,
+        target=(
+            'fortigate from-zone TRUST to-zone UNTRUST unique-term-prefixes '
+            'nat64'))
+    self.assertIn(
+        '    edit 362210000\n'
+        '        set name db0fa77c1bf4b093-guest-to-internet\n',
+        output)
+    self.assertIn(
+        '    edit 362210001\n'
+        '        set name db0fa77c1bf4b-guest-to-internet-n64\n',
+        output)
+
+  def testNat64PolicyNameWithUniqueTermPrefixes(self):
+    """Tests that a shorter zone prefix makes room for the -n64 suffix.
+
+    The term name has 24 characters. It keeps all of them in both policy
+    names: the first has 10 digits of the zone hash and the NAT64 policy 6.
+    """
+    term = textwrap.dedent("""\
+        term twenty-four-char-term-nm {
+          source-address:: GUEST GUEST6
+          destination-address:: EXTERNAL NAT64
+          protocol:: tcp
+          action:: accept
+        }
+        """)
+    output = self._render_nat64(
+        term,
+        target=(
+            'fortigate from-zone TRUST to-zone UNTRUST unique-term-prefixes '
+            'from-id 2 nat64'))
+    self.assertIn(
+        '    edit 2\n        set name db0fa77c1b-twenty-four-char-term-nm\n',
+        output)
+    self.assertIn(
+        '    edit 3\n        set name db0fa7-twenty-four-char-term-nm-n64\n',
+        output)
+
+  def testNat64PolicyNameStaysWithinMaximumLength(self):
+    """Tests the NAT64 policy name of a term whose name has the maximum length.
+
+    The term name has 35 characters, so its last 4 make room for -n64.
+    """
+    term = textwrap.dedent("""\
+        term guest-to-internet-with-a-long-name1 {
+          source-address:: GUEST GUEST6
+          destination-address:: EXTERNAL NAT64
+          protocol:: tcp
+          action:: accept
+        }
+        """)
+    self.assertIn(
+        '        set name guest-to-internet-with-a-long-n-n64\n',
+        self._render_nat64(term))
+
+  def testNat64PolicyNameKeepsFourDigitZonePrefix(self):
+    """Tests the NAT64 policy name of a 30-character term with a zone prefix.
+
+    The zone prefix never has fewer than 4 digits, so the term name loses its
+    last 4 characters to -n64.
+    """
+    term = textwrap.dedent("""\
+        term thirty-character-term-name-abc {
+          source-address:: GUEST GUEST6
+          destination-address:: EXTERNAL NAT64
+          protocol:: tcp
+          action:: accept
+        }
+        """)
+    output = self._render_nat64(
+        term,
+        target=(
+            'fortigate from-zone TRUST to-zone UNTRUST unique-term-prefixes '
+            'from-id 2 nat64'))
+    self.assertIn(
+        '    edit 2\n        set name db0f-thirty-character-term-name-abc\n',
+        output)
+    self.assertIn(
+        '    edit 3\n        set name db0f-thirty-character-term-name-n64\n',
+        output)
+
+  def testNat64PolicyNameOfAnotherPolicyRaises(self):
+    """Tests two terms whose NAT64 policies would have the same name.
+
+    The term names have 35 characters and differ only in the last one, which
+    is not part of the names of their NAT64 policies.
+    """
+    terms = textwrap.dedent("""\
+        term guest-to-internet-with-a-long-name1 {
+          source-address:: GUEST GUEST6
+          destination-address:: EXTERNAL NAT64
+          protocol:: tcp
+          action:: accept
+        }
+        term guest-to-internet-with-a-long-name2 {
+          source-address:: GUEST GUEST6
+          destination-address:: EXTERNAL NAT64
+          protocol:: udp
+          action:: accept
+        }
+        """)
+    with self.assertRaisesRegex(
+        fortigate.FortiGateDuplicateTermError,
+        'guest-to-internet-with-a-long-n-n64'):
+      self._render_nat64(terms)
+
+  def testTermWithNameOfEarlierNat64PolicyRaises(self):
+    """Tests a term with the name that an earlier term's NAT64 policy has."""
+    terms = textwrap.dedent("""\
+        term guest {
+          source-address:: GUEST GUEST6
+          destination-address:: EXTERNAL NAT64
+          protocol:: tcp
+          action:: accept
+        }
+        term guest-n64 {
+          action:: deny
+        }
+        """)
+    with self.assertRaisesRegex(
+        fortigate.FortiGateDuplicateTermError,
+        'Term guest-n64 has the name of the NAT64 policy of another term'):
+      self._render_nat64(terms)
+
+  def testNat64PolicyWithNameOfEarlierTermRaises(self):
+    """Tests a NAT64 policy with the name that an earlier term has."""
+    terms = textwrap.dedent("""\
+        term guest-n64 {
+          action:: deny
+        }
+        term guest {
+          source-address:: GUEST GUEST6
+          destination-address:: EXTERNAL NAT64
+          protocol:: tcp
+          action:: accept
+        }
+        """)
+    with self.assertRaisesRegex(
+        fortigate.FortiGateDuplicateTermError,
+        'The NAT64 policy of term guest has the name of another policy: '
+        'guest-n64'):
+      self._render_nat64(terms)
+
+  def testTermInLaterFilterWithNameOfNat64PolicyRaises(self):
+    """Tests that the names of NAT64 policies count in later filters too.
+
+    The filters of a policy file go into one FortiGate config, where every
+    policy name is unique.
+    """
+    terms = textwrap.dedent("""\
+        term guest {
+          source-address:: GUEST GUEST6
+          destination-address:: EXTERNAL NAT64
+          protocol:: tcp
+          action:: accept
+        }
+        header {
+          target:: fortigate from-id 100
+        }
+        term guest-n64 {
+          action:: deny
+        }
+        """)
+    with self.assertRaisesRegex(
+        fortigate.FortiGateDuplicateTermError,
+        'Term guest-n64 has the name of the NAT64 policy of another term'):
+      self._render_nat64(terms)
+
+  def testNat64PolicyUsesServiceOfTerm(self):
+    """Tests that both policies of a term use its one custom service."""
+    self.naming.GetServiceByProto.side_effect = lambda service, protocol: [
+        '8443'
+    ]
+    term = textwrap.dedent("""\
+        term guest-to-internet {
+          source-address:: GUEST GUEST6
+          destination-address:: EXTERNAL NAT64
+          protocol:: tcp
+          destination-port:: ALT_HTTPS
+          action:: accept
+        }
+        """)
+    output = self._render_nat64(term)
+    self.assertEqual(1, output.count('    edit guest-to-internet-svc\n'))
+    self.assertEqual(
+        2, output.count("        set service 'guest-to-internet-svc'\n"))
+
+  def testNat64PolicyUsesServiceOfTermWithOnlySourcePorts(self):
+    """Tests that both policies use the one service of a source port term.
+
+    Without destination ports, the service is for every destination port from
+    the source port.
+    """
+    self.naming.GetServiceByProto.side_effect = lambda service, protocol: [
+        '8443'
+    ]
+    term = textwrap.dedent("""\
+        term guest-to-internet {
+          source-address:: GUEST GUEST6
+          destination-address:: EXTERNAL NAT64
+          protocol:: tcp
+          source-port:: ALT_HTTPS
+          action:: accept
+        }
+        """)
+    expected_services = textwrap.dedent("""\
+        config firewall service custom
+            edit guest-to-internet-svc
+                set tcp-portrange 1-65535:8443
+            next
+        end
+        """)
+    output = self._render_nat64(term)
+    self.assertIn(expected_services, output)
+    self.assertEqual(
+        2, output.count("        set service 'guest-to-internet-svc'\n"))
+
+  def testNat64PolicyUsesAddressGroupOfTerm(self):
+    """Tests that both policies of a term use its one address group."""
+    term = textwrap.dedent("""\
+        term guest-to-internet {
+          source-address:: GUEST GUEST6
+          destination-address:: EXTERNAL NAT64 OTHER6
+          protocol:: tcp
+          action:: accept
+        }
+        """)
+    output = self._render_nat64(term)
+    self.assertEqual(
+        1, output.count('    edit "guest-to-internet-dstgrp6"\n'))
+    self.assertEqual(
+        2, output.count("        set dstaddr6 'guest-to-internet-dstgrp6'\n"))
+
+  def testNat64PolicyRendersCommentAndOwnerOfTermOnce(self):
+    """Tests that both policies of a term have its comment and owner once."""
+    term = textwrap.dedent("""\
+        term guest-to-internet {
+          comment:: "Guest internet access"
+          owner:: netops@example.com
+          source-address:: GUEST GUEST6
+          destination-address:: EXTERNAL NAT64
+          protocol:: tcp
+          action:: accept
+        }
+        """)
+    output = self._render_nat64(term)
+    self.assertEqual(
+        2,
+        output.count(
+            'set comments "Guest internet access Owner: netops@example.com"\n'
+        ))
+
+  def testNat64PolicyOmitsCommentWhenNoverbose(self):
+    """Tests that noverbose omits comments on both policies of a NAT64 term."""
+    term = textwrap.dedent("""\
+        term guest-to-internet {
+          comment:: "Guest internet access"
+          owner:: netops@example.com
+          source-address:: GUEST GUEST6
+          destination-address:: EXTERNAL NAT64
+          protocol:: tcp
+          action:: accept
+        }
+        """)
+    output = self._render_nat64(
+        term, target='fortigate from-id 2 nat64 noverbose'
+    )
+    self.assertIn('        set name guest-to-internet\n', output)
+    self.assertIn('        set name guest-to-internet-n64\n', output)
+    self.assertNotIn('set comments', output)
+
   def testServiceOverMaximumPortRangesIsSplit(self):
     """Tests that a service over 16 port ranges becomes several services."""
     self.naming.GetServiceByProto.side_effect = lambda service, protocol: [
