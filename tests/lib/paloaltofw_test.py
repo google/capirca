@@ -1500,16 +1500,36 @@ term rule-1 {
     pol = policy.ParsePolicy(POL % T, self.naming)
     paloalto = paloaltofw.PaloAltoFW(pol, EXP_INFO)
     output = str(paloalto)
+    x = paloalto.config.findall(PATH_SERVICE + '/entry')
+    service_entries = [elem.attrib['name'] for elem in x]
+    self.assertEqual(['any-tcp', 'any-udp'], service_entries, output)
     x = paloalto.config.findall(PATH_RULES +
                                 "/entry[@name='rule-1-1']/service/member")
-    self.assertTrue(len(x) > 0, output)
-    services = {elem.text for elem in x}
-    self.assertEqual({"any-udp", "any-tcp"}, services, output)
+    services = [elem.text for elem in x]
+    self.assertEqual(['any-tcp', 'any-udp'], services, output)
     x = paloalto.config.findall(PATH_RULES +
                                 "/entry[@name='rule-1-2']/application/member")
-    self.assertTrue(len(x) > 0, output)
-    applications = {elem.text for elem in x}
-    self.assertEqual({"icmp", "gre"}, applications, output)
+    applications = [elem.text for elem in x]
+    self.assertEqual(['icmp', 'gre'], applications, output)
+
+    term_protocols = """
+  protocol:: udp tcp esp ah gre
+"""
+
+    pol = policy.ParsePolicy(POL % term_protocols, self.naming)
+    paloalto = paloaltofw.PaloAltoFW(pol, EXP_INFO)
+    output = str(paloalto)
+    x = paloalto.config.findall(PATH_SERVICE + '/entry')
+    service_entries = [elem.attrib['name'] for elem in x]
+    self.assertEqual(['any-tcp', 'any-udp'], service_entries, output)
+    x = paloalto.config.findall(PATH_RULES +
+                                "/entry[@name='rule-1-1']/service/member")
+    services = [elem.text for elem in x]
+    self.assertEqual(['any-tcp', 'any-udp'], services, output)
+    x = paloalto.config.findall(PATH_RULES +
+                                "/entry[@name='rule-1-2']/application/member")
+    applications = [elem.text for elem in x]
+    self.assertEqual(['ipsec-ah', 'ipsec-esp', 'gre'], applications, output)
 
   def testSrcAnyDstAnyAddressFamily(self):
     POL = """

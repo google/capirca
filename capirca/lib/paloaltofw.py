@@ -212,17 +212,17 @@ class Rule:
           options["service"].append(service_name)
 
     elif "tcp" in term.protocol or "udp" in term.protocol:
-      services = {"tcp", "udp"} & set(term.protocol)
-      others = set(term.protocol) - services
+      services = sorted({"tcp", "udp"} & set(term.protocol))
+      others = sorted(set(term.protocol) - set(services))
       if others:
         logging.info(
-          "INFO: Term %s in policy %s>%s contains port-less %s "
-          "with non-port protocol(s). Moving %s to a new term.",
-          term.name, from_zone, to_zone,
-          ', '.join(list(services)), ', '.join(list(others)))
+            "INFO: Term %s in policy %s>%s contains port-less %s "
+            "with non-port protocol(s). Moving %s to a new term.",
+            term.name, from_zone, to_zone,
+            ", ".join(services), ", ".join(others))
         new_term = copy.deepcopy(term)
-        new_term.protocol = list(others)
-        term.protocol = list(services)
+        new_term.protocol = others
+        term.protocol = services
         options["application"] = []
       for p in term.protocol:
         ports = pan_ports([("0", "65535")])
@@ -416,7 +416,9 @@ class PaloAltoFW(aclgenerator.ACLGenerator):
       if filter_type not in self._SUPPORTED_AF:
         raise UnsupportedHeaderError(
             'Palo Alto Firewall Generator invalid address family option: "%s"'
-            '; expect {%s}' % (filter_type, '|'.join(self._SUPPORTED_AF)))
+            "; expect {%s}"
+            % (filter_type, "|".join(sorted(self._SUPPORTED_AF)))
+        )
 
       valid_addr_obj = ["addr-obj", "no-addr-obj"]
       if len(filter_options) > 5 and filter_options[5] not in valid_addr_obj:
