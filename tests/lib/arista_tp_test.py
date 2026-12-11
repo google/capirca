@@ -815,6 +815,45 @@ class AristaTpTest(absltest.TestCase):
     self.assertIn("      counter test-cleanup-check", output, output)
     self.assertIn("count test-cleanup-check", output, output)
 
+  def testMultipleCountersSorted(self):
+    terms = """
+term term-zeta {
+  protocol:: tcp
+  counter:: zeta-counter
+  action:: accept
+}
+term term-alpha {
+  protocol:: tcp
+  counter:: alpha.counter
+  action:: accept
+}
+term term-gamma {
+  protocol:: tcp
+  counter:: gamma-counter
+  action:: accept
+}
+term term-beta {
+  protocol:: tcp
+  counter:: beta-counter
+  action:: accept
+}
+term term-dup {
+  protocol:: udp
+  counter:: alpha.counter
+  action:: accept
+}
+"""
+    atp = arista_tp.AristaTrafficPolicy(
+        policy.ParsePolicy(GOOD_HEADER + terms, self.naming),
+        EXP_INFO,
+    )
+    output = str(atp)
+    self.assertIn(
+        "      counter alpha-counter beta-counter gamma-counter zeta-counter\n",
+        output,
+        output,
+    )
+
   def testDefaultDeny(self):
     atp = arista_tp.AristaTrafficPolicy(
         policy.ParsePolicy(GOOD_HEADER + DEFAULT_TERM_1, self.naming), EXP_INFO)

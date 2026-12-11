@@ -1180,7 +1180,7 @@ class AristaTrafficPolicy(aclgenerator.ACLGenerator):
 
       # if there are counters, export the list of counters
       if counters:
-        str_counters = " ".join(counters)
+        str_counters = " ".join(sorted(counters))
         config.Append("      ", "counter %s" % str_counters)
 
       # regex pattern for matching duplicate field-sets names in the policy.
