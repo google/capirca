@@ -362,6 +362,7 @@ class Term:
     next-ip: VarType.NEXT_IP
     next-interface: VarType.NEXT_INTERFACE
     next-hop-group: VarType.NEXT_HOP_GROUP
+    redirect-self-destination-id: VarType.REDIRECT_SELF_DESTINATION_ID
     port-mirror: VarType.PORT_MIRROR
     qos: VarType.QOS
     pan-application: VarType.PAN_APPLICATION
@@ -505,6 +506,7 @@ class Term:
     self.next_ip = None
     self.next_interface = None
     self.next_hop_group = None
+    self.redirect_self_destination_id = None
     self.flexible_match_range = []
     self.source_prefix_except = []
     self.destination_prefix_except = []
@@ -705,6 +707,14 @@ class Term:
     if self.next_hop_group:
       if not other.next_hop_group:
         return False
+    if self.redirect_self_destination_id is not None:
+      if other.redirect_self_destination_id is None:
+        return False
+      if (
+          self.redirect_self_destination_id
+          != other.redirect_self_destination_id
+      ):
+        return False
     if self.encapsulate:
       if not other.encapsulate:
         return False
@@ -842,6 +852,11 @@ class Term:
       ret_str.append('  next_interface: %s' % self.next_interface)
     if self.next_hop_group:
       ret_str.append('  next_hop_group: %s' % self.next_hop_group)
+    if self.redirect_self_destination_id is not None:
+      ret_str.append(
+          '  redirect_self_destination_id: %s'
+          % self.redirect_self_destination_id
+      )
     if self.encapsulate:
       ret_str.append('  encapsulate: %s' % self.encapsulate)
     if self.decapsulate:
@@ -1102,6 +1117,10 @@ class Term:
     if self.next_hop_group != other.next_hop_group:
       return False
 
+    # redirect_self_destination_id
+    if self.redirect_self_destination_id != other.redirect_self_destination_id:
+      return False
+
     # encapsulate
     if self.encapsulate != other.encapsulate:
       return False
@@ -1320,6 +1339,10 @@ class Term:
           self.next_ip = _DEFINITIONS().GetNetAddr(x.value)
         elif x.var_type is VarType.NEXT_INTERFACE:
           self.next_interface = x.value
+        elif x.var_type == VarType.REDIRECT_SELF_DESTINATION_ID:
+          self.redirect_self_destination_id = (
+              self._parse_redirect_self_destination_id(x.value)
+          )
         elif x.var_type is VarType.PLATFORM:
           self.platform.append(x.value)
         elif x.var_type is VarType.PLATFORMEXCLUDE:
@@ -1388,6 +1411,10 @@ class Term:
         self.next_interface = obj.value
       elif obj.var_type is VarType.NEXT_HOP_GROUP:
         self.next_hop_group = obj.value
+      elif obj.var_type == VarType.REDIRECT_SELF_DESTINATION_ID:
+        self.redirect_self_destination_id = (
+            self._parse_redirect_self_destination_id(obj.value)
+        )
       elif obj.var_type is VarType.VERBATIM:
         self.verbatim.append(obj.value)
       elif obj.var_type is VarType.ACTION:
@@ -1469,6 +1496,30 @@ class Term:
         raise TermObjectTypeError(
             "%s isn't a type I know how to deal with" % (type(obj))
         )
+
+  def _parse_redirect_self_destination_id(self, value):
+    """Parses and validates a non-negative integer destination ID."""
+    # Reject bool explicitly because bool subclasses int in Python, and only
+    # accept int or str (PLY's INTEGER token yields digit strings) so types
+    # like float or Fraction are not silently truncated by int().
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+      raise ValueError(
+          f'Invalid redirect-self-destination-id value: {value}. '
+          'Must be a non-negative integer.'
+      )
+    try:
+      parsed = int(value)
+    except ValueError as e:
+      raise ValueError(
+          f'Invalid redirect-self-destination-id value: {value}. '
+          'Must be a non-negative integer.'
+      ) from e
+    if parsed < 0:
+      raise ValueError(
+          f'Invalid redirect-self-destination-id value: {value}. '
+          'Must be a non-negative integer.'
+      )
+    return parsed
 
   def SanityCheck(self):
     """Sanity check the definition of the term.
@@ -1838,6 +1889,7 @@ class VarType:
   DESTINATION_SELF = 77
   SOURCE_SECURE_TAGS = 78
   DESTINATION_SECURE_TAGS = 79
+  REDIRECT_SELF_DESTINATION_ID = 80
 
   def __init__(self, var_type, value):
     self.var_type = var_type
@@ -2059,6 +2111,7 @@ tokens = (
     'PROTOCOL',
     'PROTOCOL_EXCEPT',
     'QOS',
+    'REDIRECT_SELF_DESTINATION_ID',
     'RPAREN',
     'RSQUARE',
     'PAN_APPLICATION',
@@ -2156,6 +2209,7 @@ reserved = {
     'protocol': 'PROTOCOL',
     'protocol-except': 'PROTOCOL_EXCEPT',
     'qos': 'QOS',
+    'redirect-self-destination-id': 'REDIRECT_SELF_DESTINATION_ID',
     'pan-application': 'PAN_APPLICATION',
     'routing-instance': 'ROUTING_INSTANCE',
     'source-address': 'SADDR',
@@ -2340,6 +2394,7 @@ def p_term_spec(p):
   | term_spec next_ip_spec
   | term_spec next_interface_spec
   | term_spec next_hop_group_spec
+  | term_spec redirect_self_destination_id_spec
   | term_spec option_spec
   | term_spec owner_spec
   | term_spec packet_length_spec
@@ -2471,6 +2526,11 @@ def p_next_interface_spec(p):
 def p_next_hop_group_spec(p):
   """next_hop_group_spec : NEXT_HOP_GROUP ':' ':' STRING"""
   p[0] = VarType(VarType.NEXT_HOP_GROUP, p[4])
+
+
+def p_redirect_self_destination_id_spec(p):
+  """redirect_self_destination_id_spec : REDIRECT_SELF_DESTINATION_ID ':' ':' INTEGER"""
+  p[0] = VarType(VarType.REDIRECT_SELF_DESTINATION_ID, p[4])
 
 
 def p_encapsulate_spec(p):

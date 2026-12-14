@@ -308,6 +308,23 @@ term next-interface-term {
   action:: accept
 }
 """
+REDIRECT_SELF_ZERO_TERM = """
+term redirect-self-zero-term {
+  protocol:: udp
+  destination-port:: http
+  redirect-self-destination-id:: 0
+  action:: accept
+}
+"""
+REDIRECT_SELF_ONE_TERM = """
+term redirect-self-one-term {
+  protocol:: udp
+  destination-port:: http
+  counter:: punt-uplink
+  redirect-self-destination-id:: 1
+  action:: accept
+}
+"""
 GOOD_TERM_COMMENT = """
 term good-term-comment {
   protocol:: udp
@@ -673,6 +690,7 @@ SUPPORTED_TOKENS = frozenset([
     "police_pps",
     "protocol",
     "protocol_except",
+    "redirect_self_destination_id",
     "source_address",
     "source_address_exclude",
     "source_port",
@@ -1519,6 +1537,37 @@ term term-dup {
         "Invalid next interface value: BadInterface. Must begin with"
         " Ethernet, InternalRecirc, or Port-Channel.",
     )
+
+  def testRedirectSelfDestinationIdZero(self):
+    self.naming.GetServiceByProto.return_value = ["1000"]
+    atp = arista_tp.AristaTrafficPolicy(
+        policy.ParsePolicy(GOOD_HEADER + REDIRECT_SELF_ZERO_TERM, self.naming),
+        EXP_INFO,
+    )
+    output = str(atp)
+    self.assertIn("actions", output, output)
+    self.assertIn("redirect self destination id 0", output, output)
+
+  def testRedirectSelfDestinationIdOne(self):
+    self.naming.GetServiceByProto.return_value = ["1000"]
+    atp = arista_tp.AristaTrafficPolicy(
+        policy.ParsePolicy(GOOD_HEADER + REDIRECT_SELF_ONE_TERM, self.naming),
+        EXP_INFO,
+    )
+    output = str(atp)
+    self.assertIn("actions", output, output)
+    self.assertIn("count punt-uplink", output, output)
+    self.assertIn("redirect self destination id 1", output, output)
+
+  def testBadRedirectSelfDestinationId(self):
+    self.naming.GetServiceByProto.return_value = ["1000"]
+    pol = policy.ParsePolicy(GOOD_HEADER + REDIRECT_SELF_ONE_TERM, self.naming)
+    for bad_val in (-1, True, "bad"):
+      with self.subTest(bad_val=bad_val):
+        pol.filters[0][1][0].redirect_self_destination_id = bad_val
+        atp = arista_tp.AristaTrafficPolicy(pol, EXP_INFO)
+        with self.assertRaises(ValueError):
+          str(atp)
 
   def testBadDscpSet(self):
     self.naming.GetNetAddr.side_effect = [[

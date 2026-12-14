@@ -1941,6 +1941,49 @@ class PolicyTest(absltest.TestCase):
     ]
     self.assertListEqual(expected_target_resources, terms[0].target_resources)
 
+  def testRedirectSelfDestinationId(self):
+    pol_zero = HEADER + """
+    term redirect-zero {
+      redirect-self-destination-id:: 0
+      action:: accept
+    }"""
+    pol_one = HEADER + """
+    term redirect-one {
+      redirect-self-destination-id:: 1
+      action:: accept
+    }"""
+    pol_none = HEADER + """
+    term no-redirect {
+      action:: accept
+    }"""
+    p_zero = policy.ParsePolicy(pol_zero, self.naming)
+    p_one = policy.ParsePolicy(pol_one, self.naming)
+    p_none = policy.ParsePolicy(pol_none, self.naming)
+    term_zero = p_zero.filters[0][1][0]
+    term_one = p_one.filters[0][1][0]
+    term_none = p_none.filters[0][1][0]
+
+    self.assertEqual(term_zero.redirect_self_destination_id, 0)
+    self.assertEqual(term_one.redirect_self_destination_id, 1)
+    self.assertIsNone(term_none.redirect_self_destination_id)
+    self.assertIn('redirect_self_destination_id: 0', str(p_zero))
+    self.assertIn('redirect_self_destination_id: 1', str(p_one))
+    self.assertNotEqual(term_zero, term_none)
+    self.assertNotEqual(term_zero, term_one)
+    self.assertNotIn(term_none, term_zero)
+    self.assertNotIn(term_one, term_zero)
+    self.assertIn(term_zero, term_zero)
+
+  def testRedirectSelfDestinationIdInvalid(self):
+    for bad_val in (-1, True, False, 1.5, [0], 'abc'):
+      with self.subTest(bad_val=bad_val):
+        with self.assertRaises(ValueError):
+          policy.Term(
+              policy.VarType(
+                  policy.VarType.REDIRECT_SELF_DESTINATION_ID, bad_val
+              )
+          )
+
 
 if __name__ == '__main__':
   absltest.main()

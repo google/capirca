@@ -293,9 +293,16 @@ class ACLGenerator:
           warn = []
           for el, val in term.__dict__.items():
             # Private attributes do not need to be valid keywords.
-            if (val and el not in supported_tokens and not
+            # Treat explicit integer 0 as present (e.g.
+            # redirect_self_destination_id=0), while excluding bools (which
+            # subclass int) so False-defaulted boolean attributes like
+            # `inactive` or `stateless_reply` are not flagged as unsupported.
+            has_value = bool(val) or (
+                isinstance(val, int) and not isinstance(val, bool)
+            )
+            if (has_value and el not in supported_tokens and not
                 el.startswith('flatten')):
-              if val and el not in self.WARN_IF_UNSUPPORTED:
+              if el not in self.WARN_IF_UNSUPPORTED:
                 err.append(el)
               else:
                 warn.append(el)

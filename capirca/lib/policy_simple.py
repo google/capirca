@@ -244,6 +244,10 @@ class NextInterface(Field):
   """A next-interface field."""
 
 
+class RedirectSelfDestinationId(IntegerField):
+  """A redirect-self-destination-id field."""
+
+
 class PacketLength(Field):
   """A packet-length field."""
 
@@ -391,6 +395,7 @@ field_map = {
     'next-ip': NextIP,
     'next-hop-group': NextHopGroup,
     'next-interface': NextInterface,
+    'redirect-self-destination-id': RedirectSelfDestinationId,
     'packet-length': PacketLength,
     'platform': Platform,
     'platform-exclude': PlatformExclude,

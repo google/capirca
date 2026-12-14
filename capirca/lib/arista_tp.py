@@ -401,6 +401,7 @@ class Term(aclgenerator.Term):
         or self.term.police_pps
         or self.term.next_hop_group
         or self.term.next_interface
+        or self.term.redirect_self_destination_id is not None
     )
 
     # if !accept - generate an action statement
@@ -496,6 +497,16 @@ class Term(aclgenerator.Term):
             False,
         ])
 
+      dest_id = self.term.redirect_self_destination_id
+      if dest_id is not None and self._is_valid_redirect_self_destination_id(
+          dest_id
+      ):
+        term_block.append([
+            ACTION_INDENT,
+            f"redirect self destination id {dest_id}",
+            False,
+        ])
+
       term_block.append([MATCH_INDENT, "!", False])  # end of actions
     term_block.append([TERM_INDENT, "!", False])  # end of match entry
 
@@ -519,6 +530,18 @@ class Term(aclgenerator.Term):
     raise ValueError(
         f"Invalid next interface value: {self.term.next_interface}. "
         "Must begin with Ethernet, InternalRecirc, or Port-Channel."
+    )
+
+  def _is_valid_redirect_self_destination_id(self, destination_id):
+    if (
+        isinstance(destination_id, int)
+        and not isinstance(destination_id, bool)
+        and destination_id >= 0
+    ):
+      return True
+    raise ValueError(
+        f"Invalid redirect self destination id value: {destination_id}. "
+        "Must be a non-negative integer."
     )
 
   def _reflowComments(self, comments, max_length):
@@ -816,7 +839,8 @@ class AristaTrafficPolicy(aclgenerator.ACLGenerator):
         "ttl",
         "verbatim",
         "next_hop_group",
-        "next_interface"
+        "next_interface",
+        "redirect_self_destination_id",
     }
     supported_sub_tokens.update({
         "option": {
