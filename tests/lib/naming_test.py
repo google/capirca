@@ -140,6 +140,15 @@ class NamingUnitTest(absltest.TestCase):
     self.assertListEqual(sorted(self.defs.GetNetParents('FOO_V6')),
                          ['BAZ', 'BING'])
 
+  def testNestedParentsWithComments(self):
+    """A comment on the nested token doesn't hide the groups containing it."""
+    self.defs.ParseNetworkList(['OUTER = BING # comment'])
+    self.assertListEqual(sorted(self.defs.GetNetParents('NET1')),
+                         ['BING', 'NET2', 'OUTER'])
+    self.defs.ParseServiceList(['SVC7 = SVC5 # comment'])
+    self.assertListEqual(sorted(self.defs.GetServiceParents('90/tcp')),
+                         ['SVC5', 'SVC6', 'SVC7', 'TCP_90'])
+
   def testGetIpParents(self):
     """Ensure GetIpParents returns proper results."""
     self.assertListEqual(self.defs.GetIpParents('10.11.12.13/32'),

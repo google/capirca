@@ -252,7 +252,8 @@ class Naming:
     # iterate through tokens containing query, doing recursion if necessary
     for bp in base_parents:
       for token in query_group:
-        if bp in query_group[token].items and bp not in recursive_parents:
+        if (bp in [item.split('#')[0].strip() for item in
+                   query_group[token].items] and bp not in recursive_parents):
           recursive_parents.append(bp)
           recursive_parents.extend(self._GetParents(bp, query_group))
       if bp not in recursive_parents:
