@@ -62,8 +62,8 @@ The `AclCheck` library must be initialized with the following arguments:
 The initialization process immediately processes the information to generate a list of possible matches.
 These matches are objects of type aclcheck.Match
 A list of aclcheck.Match objects can be retrieved by calling the Matches() method.  The Match objects have the following properties:
-  * filter (the specific filter within the policy that this match occured)
-  * term (the specific term within the filter that this match occured)
+  * filter (the specific filter within the policy that this match occurred)
+  * term (the specific term within the filter that this match occurred)
   * action (the action specified by the matched term)
   * possibles (a list of characteristics that may cause this term to match or not match, such as fragmentation or tcp flags.
 ## Primer
